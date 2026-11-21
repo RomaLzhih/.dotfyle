@@ -274,7 +274,7 @@ spawn-at-startup "waybar"
 // spawn-at-startup "ibus start" "-drx" "--panel=disable"
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
-spawn-sh-at-startup "ibus start -drx --panel=disable"
+spawn-at-startup "fcitx5" "-d"
 
 hotkey-overlay {
     // Uncomment this line to disable the "Important Hotkeys" pop-up at startup.
