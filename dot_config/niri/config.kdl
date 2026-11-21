@@ -271,7 +271,6 @@ layout {
 
 // This line starts waybar, a commonly used bar for Wayland compositors.
 spawn-at-startup "waybar"
-// spawn-at-startup "ibus start" "-drx" "--panel=disable"
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 spawn-at-startup "fcitx5" "-d"
@@ -328,13 +327,6 @@ window-rule {
     // - Flatpak Firefox (app-id is "org.mozilla.firefox")
     match app-id=r#"firefox$"# title="^Picture-in-Picture$"
     open-floating true
-}
-
-// Keep the IBus candidate popup from stealing focus (needed for X11 apps like WeChat).
-window-rule {
-    match app-id="^ibus-ui-gtk3$"
-    open-floating true
-    open-focused false
 }
 
 // Example: block out two password managers from screen capture.
