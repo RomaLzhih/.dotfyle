@@ -1,6 +1,17 @@
 " Loader. Real config lives in ~/.vim/vimrc.d/, sourced in numeric order.
 " Order is load-bearing and s: names are file-scoped -- see ~/.vim/CLAUDE.md.
 
+" Windows Vim looks in ~/vimfiles; point it (and coc) at ~/.vim instead.
+if has('win32')
+  set runtimepath^=~/.vim runtimepath+=~/.vim/after
+  let g:coc_config_home = expand('~/.vim')
+endif
+
 for s:file in sort(glob('~/.vim/vimrc.d/*.vim', 0, 1))
   execute 'source' fnameescape(s:file)
 endfor
+
+" cmd.exe cannot run 50-'s sy-diff.sh; fall back to signify's own commands.
+if has('win32')
+  unlet! g:signify_vcs_cmds
+endif
