@@ -130,9 +130,10 @@ augroup END
 " ---- start screen ----
 " 'w' saves because startify, unlike obsession, only writes on :Session and exit.
 " 'i' (search the Obsidian vault) is appended by 80-obsidian.vim, where the vault exists.
+" 'f' takes no ${PWD}: cmd.exe passes it to git unexpanded, which matches no files.
 let g:startify_commands = [
             \ {'g': ['Git status', 'Git']},
-            \ {'f': ['Files', 'GFiles ${PWD}']},
+            \ {'f': ['Files', 'GFiles']},
             \ {'p': ['Load this project''s session', 'SessionLoad']},
             \ {'w': ['Save this project''s session', 'Session']},
             \ {'s': ['Edit vim config', 'Vimrc']},
