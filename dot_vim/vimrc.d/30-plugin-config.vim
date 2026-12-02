@@ -252,7 +252,8 @@ let g:cool_total_matches = 0
 
 " vimtex
 if has('win32') || has('win64')
-    let g:vimtex_view_method = 'SumatraPDF'
+    " Not 'SumatraPDF' (no such vimtex backend): 'general' launches SumatraPDF on Windows.
+    let g:vimtex_view_method = 'general'
 elseif has('mac')
     let g:vimtex_view_method = 'skim'
 else
