@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""showimg - show images and PDF plots inline in the terminal, inside tmux too.
+
+  showimg plot.png        PNG at its original resolution, pixel for pixel
+  showimg -f plot.png     PNG scaled to fill the window
+  showimg plot.pdf        PDF (page 1) rendered sharp at the window's resolution
+  showimg *.png           several files: Enter/Space = next, b = back, q = quit
+
+Uses chafa with the Kitty graphics protocol (Ghostty, kitty); PDFs also need
+pdftoppm and pdfinfo (poppler). Inside tmux it needs `set -g allow-passthrough on`.
+Set SHOWIMG_FORMAT to use another chafa format, e.g. sixels.
+
+chafa always stretches an image to fill whole character cells, so a PNG is padded
+with transparent pixels to whole cells first, and a PDF is rendered at a size of
+whole cells: then nothing gets resampled on the way to the screen.
+"""
+import fcntl
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import termios
+import tty
+import zlib
+
+FORMAT = os.environ.get("SHOWIMG_FORMAT", "kitty")
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def geometry():
+    """Return (cols, rows, cell_w, cell_h); the cell size is 0 if the tty reports no pixels."""
+    for fd in (1, 2, 0):
+        try:
+            rows, cols, xpx, ypx = struct.unpack(
+                "HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+        except OSError:
+            continue
+        if cols and rows:
+            return cols, rows, xpx // cols, ypx // rows
+    return 80, 24, 0, 0
+
+
+def png_size(data):
+    if data[:8] == PNG_SIG and data[12:16] == b"IHDR":
+        return struct.unpack(">II", data[16:24])
+    return None
+
+
+def decode_png(data):
+    """Decode an 8-bit, non-interlaced RGB/RGBA PNG into RGBA rows; None for anything else."""
+    pos, ihdr, idat = 8, None, []
+    while pos + 8 <= len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+        if kind == b"IHDR":
+            ihdr = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat.append(body)
+        elif kind == b"IEND":
+            break
+    if ihdr is None:
+        return None
+    w, h, depth, color, _, _, interlace = ihdr
+    if depth != 8 or interlace or color not in (2, 6):
+        return None
+    bpp = 4 if color == 6 else 3
+    stride = w * bpp
+    raw = zlib.decompress(b"".join(idat))
+    prev, rows, i = bytearray(stride), [], 0
+    for _ in range(h):
+        kind = raw[i]
+        line = bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        if kind == 1:  # Sub
+            for x in range(bpp, stride):
+                line[x] = (line[x] + line[x - bpp]) & 255
+        elif kind == 2:  # Up
+            for x in range(stride):
+                line[x] = (line[x] + prev[x]) & 255
+        elif kind == 3:  # Average
+            for x in range(stride):
+                left = line[x - bpp] if x >= bpp else 0
+                line[x] = (line[x] + ((left + prev[x]) >> 1)) & 255
+        elif kind == 4:  # Paeth
+            for x in range(stride):
+                a = line[x - bpp] if x >= bpp else 0
+                b = prev[x]
+                c = prev[x - bpp] if x >= bpp else 0
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = line
+        if bpp == 3:
+            rgba = bytearray(b"\xff" * (w * 4))
+            rgba[0::4], rgba[1::4], rgba[2::4] = line[0::3], line[1::3], line[2::3]
+            line = rgba
+        rows.append(bytes(line))
+    return w, h, rows
+
+
+def encode_png(w, h, rows):
+    """Encode RGBA rows as a PNG (no filtering, fast compression)."""
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body
+                + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+    raw = b"".join(b"\x00" + row for row in rows)
+    return (PNG_SIG + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
+
+
+def pad_to_cells(img, cw, ch):
+    """Pad with transparent pixels on the right and bottom up to whole cells."""
+    w, h, rows = img
+    big_w, big_h = -(-w // cw) * cw, -(-h // ch) * ch
+    fill = b"\x00" * 4 * (big_w - w)
+    rows = [row + fill for row in rows] + [b"\x00" * 4 * big_w] * (big_h - h)
+    return big_w, big_h, rows
+
+
+def chafa(args, data=None, probe=True):
+    cmd = ["chafa", "-f", FORMAT]
+    if os.environ.get("TMUX"):
+        cmd += ["--passthrough", "tmux"]
+    if not probe:
+        cmd += ["--probe", "off"]
+    cmd += args + (["-"] if data is not None else [])
+    sys.stdout.flush()
+    subprocess.run(cmd, input=data)
+
+
+def show_pdf(path, cols, rows, cw, ch):
+    for tool in ("pdftoppm", "pdfinfo"):
+        if not shutil.which(tool):
+            sys.exit("showimg: PDFs need %s (poppler)" % tool)
+    info = subprocess.run(["pdfinfo", path], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, universal_newlines=True).stdout
+    size = [l.split() for l in info.splitlines() if l.startswith("Page size:")]
+    rot = [l.split()[-1] for l in info.splitlines() if l.startswith("Page rot:")]
+    if cw and ch and size:
+        pw, ph = float(size[0][2]), float(size[0][4])
+        if rot and rot[0] in ("90", "270"):
+            pw, ph = ph, pw
+        # Fit the window (one row kept for the prompt), rounded to whole cells.
+        scale = min(cols * cw / pw, (rows - 1) * ch / ph)
+        c = max(1, min(cols, round(pw * scale / cw)))
+        r = max(1, min(rows - 1, round(ph * scale / ch)))
+        render, view, probe = ["-scale-to-x", str(c * cw), "-scale-to-y", str(r * ch)], [], False
+    else:
+        render, view, probe = ["-r", "300"], ["--scale", "max"], True
+    png = subprocess.run(["pdftoppm", "-png", "-singlefile"] + render + [path],
+                         stdout=subprocess.PIPE, check=True).stdout
+    chafa(view, png, probe=probe)
+
+
+def show(path, fit):
+    cols, rows, cw, ch = geometry()
+    if path.lower().endswith(".pdf"):
+        return show_pdf(path, cols, rows, cw, ch)
+    if not fit and cw and ch:
+        with open(path, "rb") as f:
+            data = f.read()
+        size = png_size(data)
+        if size and -(-size[0] // cw) <= cols and -(-size[1] // ch) <= rows - 1:
+            img = decode_png(data)
+            if img:
+                return chafa([], encode_png(*pad_to_cells(img, cw, ch)), probe=False)
+    # Larger than the window, not a plain PNG, or unknown cell size: let chafa size it.
+    chafa((["--scale", "max"] if fit else []) + [path], probe=not (cw and ch))
+
+
+def read_key():
+    with open("/dev/tty", "rb", buffering=0) as term:
+        fd = term.fileno()
+        saved = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            return os.read(fd, 16)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
+def main(argv):
+    fit, files = False, []
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        if arg in ("-f", "--fit"):
+            fit = True
+        else:
+            files.append(arg)
+    if not files:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if not shutil.which("chafa"):
+        sys.exit("showimg: chafa is not installed")
+    missing = [f for f in files if not os.path.isfile(f)]
+    if missing:
+        sys.exit("showimg: no such file: " + ", ".join(missing))
+    if os.environ.get("TMUX"):
+        state = subprocess.run(["tmux", "show", "-gv", "allow-passthrough"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
+        if state == "off":
+            print("showimg: tmux is dropping images; run: tmux set -g allow-passthrough on",
+                  file=sys.stderr)
+    if len(files) == 1:
+        show(files[0], fit)
+        return 0
+    i = 0
+    while 0 <= i < len(files):
+        sys.stdout.write("\x1b[H\x1b[2J")
+        show(files[i], fit)
+        sys.stdout.write("[%d/%d] %s   Enter/Space: next   b: back   q: quit"
+                         % (i + 1, len(files), files[i]))
+        sys.stdout.flush()
+        key = read_key()
+        if key in (b"q", b"Q", b"\x1b"):
+            break
+        i = max(0, i - 1) if key in (b"b", b"p", b"k", b"\x7f", b"\x1b[D") else i + 1
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+        sys.exit(130)
