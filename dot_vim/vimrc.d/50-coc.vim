@@ -78,6 +78,27 @@ nmap <silent> [d <plug>(signify-prev-hunk)
 nmap <silent> [e <Plug>(coc-diagnostic-prev)
 nmap <silent> ]e <Plug>(coc-diagnostic-next)
 
+" LSP locations are file:// URIs. On Windows the path keeps a slash before the
+" drive (file:///D:/x -> /D:/x), which Vim reads as a folder on the current
+" drive, D:\D:\x. No such file exists, so gd opened an empty buffer and peek
+" could not read it. Backslashes too: fnamemodify(':p') keeps forward slashes,
+" so s:IsCurrentFile() would never match the buffer's own name.
+function! s:UriToFile(uri) abort
+  let l:file = substitute(a:uri, '^file://', '', '')
+  let l:file = substitute(l:file, '%\(\x\x\)', '\=nr2char(str2nr(submatch(1), 16))', 'g')
+  if has('win32')
+    let l:file = tr(substitute(l:file, '^/\ze\a:', '', ''), '/', '\')
+  endif
+  return l:file
+endfunction
+
+" Windows file names ignore case, so texlab's D:\x and a buffer opened as d:\x
+" are one file. A missed match makes gd :edit the current buffer: E37 if modified.
+function! s:IsCurrentFile(file) abort
+  let l:full = fnamemodify(a:file, ':p')
+  return has('win32') ? l:full ==? expand('%:p') : l:full ==# expand('%:p')
+endfunction
+
 " Own gd: coc#util#jump()'s fast path does a name-based `:b`, which returns -1 for
 " a file already open under a symlinked name (common in fbsource), so coc's gd
 " fails to jump there. This uses definitions + :edit and records the jumplist.
@@ -99,11 +120,10 @@ function! s:GotoDefinition() abort
     call CocActionAsync('jumpDefinition')
     return
   endif
-  let l:file = substitute(l:uri, '^file://', '', '')
-  let l:file = substitute(l:file, '%\(\x\x\)', '\=nr2char(str2nr(submatch(1), 16))', 'g')
+  let l:file = s:UriToFile(l:uri)
   let l:line = get(l:range.start, 'line', 0) + 1
   let l:char = get(l:range.start, 'character', 0)
-  if fnamemodify(l:file, ':p') ==# expand('%:p')
+  if s:IsCurrentFile(l:file)
     execute 'normal! ' . l:line . 'G'
   else
     execute 'edit +' . l:line . ' ' . fnameescape(l:file)
@@ -198,7 +218,7 @@ function! s:PeekFilter(winid, key) abort
   elseif a:key ==# 'o'
     call popup_close(a:winid)
     if get(s:, 'peek_file', '') !=# ''
-      if s:peek_file !=# expand('%:p') && filereadable(s:peek_file)
+      if !s:IsCurrentFile(s:peek_file) && filereadable(s:peek_file)
         execute 'edit ' . fnameescape(s:peek_file)
       endif
       call cursor(s:peek_line, s:peek_col)
@@ -243,8 +263,7 @@ function! s:PeekDefinition() abort
     echohl WarningMsg | echom 'Peek: malformed location' | echohl None
     return
   endif
-  let l:file = substitute(l:uri, '^file://', '', '')
-  let l:file = substitute(l:file, '%\(\x\x\)', '\=nr2char(str2nr(submatch(1), 16))', 'g')
+  let l:file = s:UriToFile(l:uri)
   " Live buffer if open (unsaved edits), else disk.
   let l:bnr = bufnr(l:file)
   if l:bnr > 0 && bufloaded(l:bnr)
