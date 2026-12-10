@@ -50,7 +50,7 @@ let g:VM_maps['Add Cursor Up']   = '<Leader>mk'
 " let g:copilot_reuse_active_chat = 1
 
 " Copilot completion
-imap <silent><script><expr> <C-e> copilot#Accept("\<CR>")
+imap <silent><script><expr> <C-e> <SID>CopilotAccept()
 let g:copilot_no_tab_map = v:true
 " copilot arms a timer on every CursorMovedI and then ships a FULL-BUFFER didChange
 " (the Vim transport has no incremental sync -- 92KB on fork.c per trigger). At the
@@ -63,6 +63,140 @@ let g:copilot_idle_delay = 150
 augroup vimrc_plugins
   autocmd!
   autocmd FileType cpp let delimitMate_matchpairs = "(:),[:],{:}"
+augroup END
+
+" Copilot ghost text: keep it on screen while you type through it.
+" Each pause of g:copilot_idle_delay re-requests, and copilot does that by REPLACING
+" b:_copilot with a dict that has no 'suggestions' until the reply lands. A key typed
+" in that window repaints from the empty dict: the ghost text blinks out for 5-30ms
+" and comes back, on every key when typing at a reading pace (11 of 12 keys at
+" 160ms/key, measured through tmux). Vim widens the window past the server's ~15ms:
+" a reply split across two pipe reads can sit unparsed until the NEXT key, because
+" channel_readahead_pointer() parses LSP readahead without channel_collapse().
+" Fix: lend the in-flight dict the suggestions this buffer showed last. vimrc.d
+" registers CursorMovedI before copilot's plugin/ does, so this runs before copilot
+" repaints; copilot's own type-through check still decides whether they apply, and
+" the reply overwrites them. b:_copilot's keys are internal: re-check on upgrade.
+function! s:CopilotLendSuggestions() abort
+  call s:CopilotDropHold()
+  if !exists('b:_copilot')
+    " Accepted, dismissed (<C-]>) or cleared: nothing to keep showing.
+    unlet! b:vimrc_copilot_shown
+  elseif has_key(b:_copilot, 'suggestions')
+    let b:vimrc_copilot_shown = b:_copilot
+  elseif has_key(b:_copilot, 'first') && exists('b:vimrc_copilot_shown')
+    let b:_copilot.suggestions = b:vimrc_copilot_shown.suggestions
+    let b:_copilot.choice = get(b:vimrc_copilot_shown, 'choice', 0)
+  endif
+endfunction
+
+" <C-e> must lend too. Once the timer has fired, the ghost text on screen is still
+" the last reply's, but copilot#Accept() reads the in-flight dict, finds nothing and
+" types its fallback: a newline where you asked for the suggestion.
+function! s:CopilotAccept() abort
+  call s:CopilotLendSuggestions()
+  return copilot#Accept("\<CR>")
+endfunction
+
+" Vim also repaints once BEFORE CursorMovedI (ins_redraw(), whenever syntax is on),
+" with the ghost text still the pre-key one, slid right by the char just inserted.
+" That repaint goes out in one write() with copilot's own and never shows, except
+" that 'showmatch' flushes it, then waits out 'matchtime': the ghost text sat one
+" cell off for 10-110ms on ')' ']' '}', and on '(' '[' '{' too, as delimitMate
+" types a closer after each (2 of 18 keys typing a printf() call at 160ms/key, both
+" brackets; 0 with this). So for 'matchpairs' keys, fix the props up before the char
+" goes in. A key that matches the ghost text comes off its front. delimitMate's
+" closer after such an opener goes in right of the ghost text, where copilot draws
+" it once the cursor steps back: a prop type with 'start_incl' does not move for an
+" insert at its column. Other keys are left alone: nothing flushes before copilot
+" redraws, and its redraw replaces all of these props.
+function! s:CopilotPrepaint() abort
+  let l:opened = get(b:, 'vimrc_copilot_opened', [])
+  unlet! b:vimrc_copilot_opened
+  let l:pairs = ',' . &matchpairs . ','
+  let l:opener = stridx(l:pairs, ',' . v:char . ':') >= 0
+  if !&showmatch || (!l:opener && stridx(l:pairs, ':' . v:char . ',') < 0)
+        \ || mode() !=# 'i' || empty(prop_type_get('CopilotSuggestion'))
+    return
+  endif
+  let l:lnum = line('.')
+  let l:inline = []
+  let l:below = []
+  let l:at = -1
+  for l:p in prop_list(l:lnum, {'types': ['CopilotSuggestion']})
+    if !has_key(l:p, 'text')
+      return
+    elseif !has_key(l:p, 'text_align')
+      let l:at = l:p.col == col('.') ? len(l:inline) : l:at
+      call add(l:inline, [l:p.col, l:p.text, 'CopilotSuggestion'])
+    elseif l:p.text_align ==# 'below'
+      call add(l:below, l:p.text)
+    else
+      return
+    endif
+  endfor
+  if l:at < 0
+    return
+  elseif strpart(l:inline[l:at][1], 0, len(v:char)) ==# v:char
+    let l:inline[l:at][1] = strpart(l:inline[l:at][1], len(v:char))
+    if l:opener
+      " delimitMate's closer, if it adds one, is the next char in, with no redraw between.
+      let b:vimrc_copilot_opened = [l:lnum, col('.') + len(v:char),
+            \ matchstr(l:pairs, '\V,' . escape(v:char, '\') . ':\zs\[^,]\+')]
+    endif
+  elseif l:opened ==# [l:lnum, col('.'), v:char]
+    " Made here, not at startup: copilot defines the group only when its plugin/
+    " loads, and prop_type_add() with an unknown group half-creates the type (E970).
+    if empty(prop_type_get('VimrcCopilotHold'))
+      call prop_type_add('VimrcCopilotHold', {'highlight': 'CopilotSuggestion', 'start_incl': 1})
+    endif
+    let l:inline[l:at][2] = 'VimrcCopilotHold'
+    let b:vimrc_copilot_hold = 1
+  else
+    return
+  endif
+  " prop_remove() cannot pick out one virtual text, so all of the line's go and come
+  " back. prop_list() lists 'below' texts newest first: re-adding in that order would
+  " flip a multi-line suggestion, so re-add reversed, and check rather than trust it.
+  call prop_remove({'type': 'CopilotSuggestion', 'all': v:true}, l:lnum)
+  call s:CopilotPutBack(l:lnum, l:inline, l:below, 1)
+  let l:now = map(filter(prop_list(l:lnum, {'types': ['CopilotSuggestion']}),
+        \ 'has_key(v:val, "text_align")'), 'v:val.text')
+  if l:now != l:below
+    call prop_remove({'type': 'CopilotSuggestion', 'all': v:true}, l:lnum)
+    call s:CopilotPutBack(l:lnum, filter(l:inline, 'v:val[2] ==# "CopilotSuggestion"'), l:below, 0)
+  endif
+endfunction
+
+" a:inline: [col, text, prop type] per inline virtual text; a:below: 'below' texts.
+function! s:CopilotPutBack(lnum, inline, below, reversed) abort
+  for l:text in a:reversed ? reverse(copy(a:below)) : a:below
+    call prop_add(a:lnum, 0, {'type': 'CopilotSuggestion', 'text_align': 'below', 'text': l:text})
+  endfor
+  for [l:col, l:text, l:type] in a:inline
+    if !empty(l:text)
+      call prop_add(a:lnum, l:col, {'type': l:type, 'text': l:text})
+    endif
+  endfor
+endfunction
+
+" Before copilot's CursorMovedI redraw (from Lend), and on Esc or a buffer switch.
+" copilot clears only its own prop types, so the held text would otherwise stay.
+function! s:CopilotDropHold() abort
+  unlet! b:vimrc_copilot_opened
+  if exists('b:vimrc_copilot_hold')
+    unlet b:vimrc_copilot_hold
+    call prop_remove({'type': 'VimrcCopilotHold', 'all': v:true})
+  endif
+endfunction
+
+augroup vimrc_plugins
+  autocmd CursorMovedI * call s:CopilotLendSuggestions()
+  " Never let an error out of InsertCharPre: its message eats the next key typed.
+  autocmd InsertCharPre * try | call s:CopilotPrepaint() | catch
+        \ | let g:vimrc_copilot_prepaint_error = v:throwpoint . ': ' . v:exception | endtry
+  " Esc or a buffer switch ends that suggestion; never lend it to the next insert.
+  autocmd InsertLeave,BufLeave * unlet! b:vimrc_copilot_shown | call s:CopilotDropHold()
 augroup END
 
 " Auto-close /* */ block comments. delimitMate cannot: 'delimitMate_matchpairs'

@@ -1,6 +1,7 @@
 # ~/.vim — agent guide
 
-Vim 9.1.0113, terminal only (`-clipboard`, no GUI), always inside tmux.
+Vim 9.2.0449, self-built (`~/vim/bin/vim`, source in `~/bin/repos/vim`), terminal only
+(`-clipboard`, no GUI), always inside tmux.
 Plugin manager: vim-plug. Companion Neovim config lives in `~/.config/nvim`.
 
 `~/.vimrc` is only a loader: it sources `~/.vim/vimrc.d/*.vim` in sorted order.
@@ -273,6 +274,30 @@ does to the split marker, against the advice in startify's docs. `80-` appends t
 rather than `70-` listing it: it is only wanted where the vault exists, so a machine
 without one keeps the builtin, and `70-` is sourced before the vault is known.
 
+**Copilot's ghost text is steadied from `30-`, not patched in copilot.vim.** Typing through
+a suggestion made it blink for two separate reasons, and each has its own hook:
+
+- *The re-request.* Each `g:copilot_idle_delay` pause re-requests, and copilot does that by
+  replacing `b:_copilot` with a dict that has no `suggestions` until the reply lands, so a key
+  typed in that window repainted from nothing (11 of 12 keys at 160 ms/key). `CursorMovedI`
+  lends the in-flight dict the suggestions last shown. It has to run before copilot's own
+  `CursorMovedI`, which holds because vimrc.d is sourced before `plugin/**`, and `<C-e>` goes
+  through it too, or accepting while a request is out types a newline. Vim widens the window
+  past the server's ~15 ms: `channel_readahead_pointer()` parses LSP readahead without
+  `channel_collapse()`, so a reply split across two reads waits for the next key. That is a
+  Vim bug and is not patched.
+- *The pre-key repaint.* `ins_redraw()` repaints once before `CursorMovedI`, with the ghost
+  text slid right by the new char. It shares a `write()` with copilot's repaint and never
+  shows, except that `'showmatch'` flushes it, so bracket keys showed a doubled closer for
+  10–110 ms. `InsertCharPre` fixes the props first, for `'matchpairs'` keys only: a matching
+  key comes off the front of the ghost text, and the closer delimitMate adds after a matched
+  opener goes in behind a `start_incl` copy of it, which is dropped before copilot repaints.
+
+Both read copilot internals (`b:_copilot`, the `CopilotSuggestion` prop type): re-check them on
+upgrade. One redraw is left as it is, because stock copilot does it too: a reply that lands
+during a pause can carry a range that now covers a closer delimitMate typed, and copilot then
+redraws the ghost text around that closer once.
+
 ---
 
 ## 5. Performance
@@ -324,6 +349,9 @@ Harness traps, all hit for real:
   `scriptnames` **line by line**. A single `matchstr` over the whole output returns
   the wrong number, and `function('<SNR>1_Foo')` only fails when *called*, so every
   assertion silently no-ops while the test still prints plausible output.
+  `getscriptinfo({'name': pat})[0].sid` is shorter, but `pat` is a regex matched anywhere
+  in the path (`'prepaint.vim'` also matched `unit_prepaint.vim`): anchor it, as in
+  `'/vimrc\.d/30-plugin-config\.vim$'`, and assert `exists('*<SNR>' . sid . '_Name')`.
 - When touching highlights, assert that groups still **have** a colour. An audit
   that only checks resolved attributes reports a clean "0 bold, 0 italic" while
   links are already destroyed. Test against Vim's built-ins (`koehler`, `desert`,
@@ -385,6 +413,28 @@ Text objects and mappings add their own traps, all hit for real:
   g:indentLine_color_*` pair in `30-` shows up as two `E108` for every theme that does not
   set those variables — koehler and nord as much as a new one. Compare against a theme
   already installed before reading a captured message as the new theme's.
+
+The Copilot ghost-text hooks in `30-` added more, all hit for real:
+
+- **copilot clears its props on `InsertEnter` when its server is not running**, and under
+  `-es` it never is. A headless test that plants `CopilotSuggestion` props sees them all
+  vanish, even in the cases the code under test leaves alone. Run `autocmd! github_copilot`
+  first.
+- **`prop_list()` gives virtual text no `id`**, so `prop_remove({'id': …})` cannot pick one
+  out: remove the line's props by type and add them back. It lists `text_align: 'below'`
+  texts newest first, and they display in the order they were added.
+- **An error in `InsertCharPre` costs a keystroke.** The multi-line message raises the
+  hit-enter prompt and the next key typed only dismisses it, so it reads as a dropped key,
+  not an error. Hence the `try` in that autocmd.
+- **`prop_type_add()` with an unknown highlight group still creates the type**, without its
+  options (E970), and `prop_type_get()` then reports it as there.
+- **Flicker is measured on the terminal stream, not with `:profile`.** `ch_logfile(fname,
+  'wo')` timestamps every `out_flush()`, and a pty driver that records a private tmux
+  server's client stream (`tmux -L <name> -f <minimal conf>`, with `TMUX` unset so nothing
+  reaches the real server) shows what the outer terminal received. A stale frame that shares
+  a `write()` with its correction never shows; only a flush between the two does.
+- **`G` is vim-smoothie's**, animated on a timer, so `5Go` in a pty test opens a line
+  wherever the animation has got to. Use `:5\ro`.
 
 ---
 
