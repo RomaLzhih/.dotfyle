@@ -137,11 +137,17 @@ yank · `*`/`#` in visual mode search the selection
 
 ## 4. Design notes
 
-**Themes are normalised, not patched.** `40-` strips italic and bold from every
-group after any `:colorscheme`, and flattens the coloured slab some themes put
-behind `TODO`. Two passes: a synchronous one, plus a `timer_start(0, …)` because
-plugins register their own `ColorScheme` handlers later and re-add italics
-(`hi default CocItalic`). `airline_*` keeps its bold on purpose.
+**Themes are normalised, not patched.** After any `:colorscheme`, `40-` strips bold
+from every group and italic from every group but the comments, and flattens the
+coloured slab some themes put behind `TODO`. Comments go the other way: every group
+with `Comment` in its name and a foreground of its own is made italic, which catches
+the `texComment` and `gitcommitComment` some themes define outright, and everything
+linked to `Comment` follows, `#if 0` blocks included. `Todo`, and `vimCommentTitle`
+where it links to `PreProc`, stay upright. Set italic in `cterm=` as well as `gui=`:
+the terminal reads `cterm=` even with 'termguicolors', so `gui=italic` alone shows
+nothing (checked on the tmux stream). Two passes: a synchronous one, plus a
+`timer_start(0, …)` because plugins register their own `ColorScheme` handlers later
+and re-add italics (`hi default CocItalic`). `airline_*` keeps its bold on purpose.
 
 **Semantic tokens resolve against the theme** (`60-`), never a hard-coded palette:
 `theme's own group → treesitter @name → standard group → plain text`. Add a
@@ -166,7 +172,7 @@ ship airline themes that `AirlineFollowColorscheme` picks up by name — as
 and the budapest pair's turn with `'background'`; the other three leave whatever
 airline theme was active. Two things in
 this config work against it, both known and both left alone: the sweep in `40-` removes
-the bold and the italics its prose themes use as hierarchy, and `s:SignifyGitSignStyle()`
+the bold and the non-comment italics its prose themes use as hierarchy, and `s:SignifyGitSignStyle()`
 in `50-` repaints its sign colours with gruvbox's on every `ColorScheme` (the plugin's
 notes carry the one-line guard).
 
@@ -317,6 +323,10 @@ Things worth knowing before "optimising":
 - Vimscript list allocation is expensive. A "generic" sweep over `[attr, skip]`
   pairs measured 43 ms against 15 ms for flat hardcoded checks on the same ~700
   highlight groups.
+- So is every executed line, ~3 µs each. The comment test in `40-`'s sweep cost 7–9 ms
+  on a 31 ms sweep (~2,100 groups, a few buffers open) as one more `let` per group;
+  behind the early exit plus a `matchstrlist()` pass over the ~80 names that match,
+  it costs ~1.5 ms.
 
 ---
 
@@ -356,6 +366,15 @@ Harness traps, all hit for real:
   that only checks resolved attributes reports a clean "0 bold, 0 italic" while
   links are already destroyed. Test against Vim's built-ins (`koehler`, `desert`,
   `elflord`, `industry`), which lean hardest on default links.
+- **`getcompletion('', 'highlight')` skips cleared groups**, and `:colorscheme` clears
+  them all, so the list shrinks at the first switch (2,189 names to 711 here). Time two
+  sweeps from the same state, never one before a switch and one after: that comparison
+  once read as a 3.7× slowdown.
+- **Sourcing a copy of a `vimrc.d` file over the live one is not a neutral harness.** Its
+  augroups clear and re-register, which moves their handlers to the end of each event's
+  list, and sourcing `40-` that way changed ~50 coc and airline groups in every later
+  theme, with the original file as much as a variant. Compare a variant against an
+  unmodified copy sourced the same way, never against a normal start.
 
 Text objects and mappings add their own traps, all hit for real:
 

@@ -8,19 +8,16 @@ let g:gruvbox_material_lsp_kind_color = [
       \ ["Variable", "Aqua"],
       \ ]
 
-" ---- no italics, no bold, in any theme ----
+" ---- no bold, and no italics but on comments, in any theme ----
 " Ask each theme first; only ~half expose an italic option and three a bold one,
-" so s:StripUnwantedAttributes() below is the real guarantee. The two
-" _disable_italic_comment flags differ because those themes already default
-" enable_italic/enable_bold to 0 and only italicise comments.
+" so s:StripUnwantedAttributes() below is the real guarantee. It also puts the
+" italic on comments in every theme, so the comment-only switches are left at
+" their defaults: gruvbox-material and everforest then italicise comments and
+" nothing else, while gruvbox's and nord's only work with their italic option on.
 let g:srcery_italic                        = 0
 let g:gruvbox_italic                       = 0
-let g:gruvbox_italicize_comments           = 0
 let g:gruvbox_italicize_strings            = 0
-let g:gruvbox_material_disable_italic_comment = 1
-let g:everforest_disable_italic_comment    = 1
 let g:nord_italic                          = 0
-let g:nord_italic_comments                 = 0
 let g:jellybeans_use_gui_italics           = 0
 let g:jellybeans_use_term_italics          = 0
 let g:moonflyItalics                       = 0
@@ -103,7 +100,8 @@ let s:text_attributes =
 " One walk, both attributes, flat checks: a sweep per attribute cost 13.3ms and a
 " generic [attr, skip] version 43.2ms, versus ~15ms here.
 function! s:StripUnwantedAttributes() abort
-  for l:group in getcompletion('', 'highlight')
+  let l:groups = getcompletion('', 'highlight')
+  for l:group in l:groups
     let l:raw = hlID(l:group)
     let l:id  = synIDtrans(l:raw)
     " l:id != l:raw means this group is a link -- leave it alone.
@@ -120,12 +118,53 @@ function! s:StripUnwantedAttributes() abort
     if !l:it && !l:bo
       continue
     endif
+    " A comment keeps its italic, and s:ItalicComments() adds it where missing.
+    " Tested here, past the early exit: on every group it cost the sweep 7-9ms.
+    if l:it && l:group =~# 'Comment'
+      let l:it = 0
+      if !l:bo
+        continue
+      endif
+    endif
     let l:spec = ''
     for l:mode in ['gui', 'cterm']
       let l:attrs = filter(copy(s:text_attributes),
             \ '!(v:val ==# "italic" && l:it) && !(v:val ==# "bold" && l:bo)'
             \ . ' && synIDattr(l:id, v:val, l:mode) ==# "1"')
       let l:spec .= ' ' . l:mode . '=' . (empty(l:attrs) ? 'NONE' : join(l:attrs, ','))
+    endfor
+    execute 'highlight' l:group . l:spec
+  endfor
+  call s:ItalicComments(l:groups)
+endfunction
+
+" Comments are the one exception to the sweep: italic in every theme, added where
+" the theme has none. By name, because themes define texComment, gitcommitComment
+" and vimCommentTitle outright instead of linking them; the syntax groups that do
+" link to Comment follow it. A group with no foreground is left alone: it is a
+" syntax helper like vimCommentTitleLeader, and setting anything on it would also
+" stop a later `hi def link` from landing. Bold is already gone, stripped above.
+" matchstrlist() (Vim 9.1.0009+) picks the ~80 names in 0.3ms; filter() does the
+" same in ~4ms. \C because 'ignorecase' is on.
+function! s:ItalicComments(groups) abort
+  let l:names = exists('*matchstrlist')
+        \ ? map(matchstrlist(a:groups, '\CComment'), 'a:groups[v:val.idx]')
+        \ : filter(copy(a:groups), 'v:val =~# "Comment"')
+  for l:group in l:names
+    let l:raw = hlID(l:group)
+    let l:id  = synIDtrans(l:raw)
+    if l:id == 0 || l:id != l:raw
+          \ || (synIDattr(l:id, 'italic', 'gui') ==# '1'
+          \     && synIDattr(l:id, 'italic', 'cterm') ==# '1')
+          \ || (empty(synIDattr(l:id, 'fg#', 'gui'))
+          \     && empty(synIDattr(l:id, 'fg', 'cterm')))
+      continue
+    endif
+    let l:spec = ''
+    for l:mode in ['gui', 'cterm']
+      let l:attrs = filter(['underline', 'undercurl', 'strikethrough', 'reverse', 'standout'],
+            \ 'synIDattr(l:id, v:val, l:mode) ==# "1"')
+      let l:spec .= ' ' . l:mode . '=' . join(add(l:attrs, 'italic'), ',')
     endfor
     execute 'highlight' l:group . l:spec
   endfor
