@@ -1,0 +1,36 @@
+# ~/.config/mutt/keys.rc — mutt key bindings that belong to no account (managed by chezmoi)
+# Sourced from shared.rc. Keys that embed an account address (g1/g2, F2/F3) stay
+# in shared.rc, and g1/g2 are defined after this file: `bind index g noop` below
+# deletes every g-prefixed binding made before it.
+
+# ---------- Sidebar (toggle with B) ----------
+bind index,pager B  sidebar-toggle-visible
+bind index,pager \Cp sidebar-prev
+bind index,pager \Cn sidebar-next
+bind index,pager \Co sidebar-open
+
+# ---------- Leaving the pager ----------
+# Auto-sync to the server when leaving read mode (pager -> index),
+# so read/star/delete flags show up in the Gmail web UI immediately.
+# `i` exits without syncing, to avoid pushing read status to the server.
+macro pager i '<exit>' "exit pager (no sync)"
+macro pager q '<exit><sync-mailbox>' "exit pager and sync mailbox"
+
+# ---------- Folder jumps (g prefix) ----------
+# At the change-folder prompt a typed space runs <buffy-cycle> (jump to the next
+# mailbox with new mail) instead of inserting one, so the space in "Sent Mail" and
+# "All Mail" goes in via <quote-char>. Without it, gs/ga tried to open "Mail".
+bind  index g  noop
+macro index gi "<change-folder>+INBOX<enter>"                          "go to Inbox"
+macro index gs "<change-folder>+[Gmail]/Sent<quote-char> Mail<enter>"  "go to Sent"
+macro index gd "<change-folder>+[Gmail]/Drafts<enter>"                 "go to Drafts"
+macro index ga "<change-folder>+[Gmail]/All<quote-char> Mail<enter>"   "go to All Mail"
+
+# gn: previous search match (vim's N; mutt's own N is <toggle-new>). It goes the
+# opposite way from the last / or Esc-/ search, so n and gn step back and forth.
+bind index,pager gn search-opposite
+
+# Reply-all. Mutt binds <group-reply> to a bare `g` by default, but `g` is a
+# prefix in the index (folder jumps above) and in the pager (gn), so reply-all
+# gets `gr` in both.
+bind index,pager gr group-reply
