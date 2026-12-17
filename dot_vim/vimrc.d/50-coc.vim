@@ -63,6 +63,14 @@ augroup END
 call s:SignifyGitSignStyle()
 
 " ---- completion ----
+" Paths complete from autoload/coc/source/path.vim, which replaces coc's own
+" `file` source (its header says why). Windows keeps the built-in: it knows `\`
+" and drive letters, and the replacement has never run there. Set here because
+" coc-settings.json cannot test the OS; coc reads this once, when it starts.
+let g:coc_user_config = extend(get(g:, 'coc_user_config', {}), {
+      \ 'coc.source.file.enable': has('win32') ? v:true : v:false,
+      \ 'coc.source.path.enable': has('win32') ? v:false : v:true,
+      \ })
 inoremap <silent><expr> <C-x> coc#pum#visible() ? coc#pum#cancel() : "\<C-x>"
 inoremap <expr><S-TAB> pumvisible() ? "\<C-p>" : "\<C-h>"
 inoremap <silent><expr> <TAB>

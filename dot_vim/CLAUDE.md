@@ -30,7 +30,9 @@ Also: `autoload/airline/extensions/tabline/formatters/parentfile.vim` (tabline
 format — must live at that path, airline resolves formatters by autoload name),
 `coc-settings.json`, `bin/sy-diff.sh` (signify wrapper for untracked files),
 `after/syntax/markdown.vim` (the hook for `80-`'s Obsidian syntax items — it must
-live at that path too, see §4).
+live at that path too, see §4), `autoload/coc/source/path.vim` (path completion — coc
+loads every `autoload/coc/source/*.vim` on 'runtimepath' as a completion source, so it
+must live there and nothing else may, see §4).
 
 **Load order is load-bearing.** Plugins register before anything configures them;
 `mapleader` before the maps that use it; the theme before 50-/60-, whose resolvers
@@ -187,6 +189,23 @@ startify buffer fails to restore (`E121: g:startify_header`).
 **Signs** come from vim-signify over git *and hg* (fbsource is Sapling), through
 `bin/sy-diff.sh` so untracked files show as all-added.
 
+**Paths complete from our own coc source, not coc's `file` source.** The built-in took
+only the word characters before a `/` as the directory (`my-tools/` looked for `tools/`,
+`vimrc.d/` for `d/`), looked for a bare `scripts/` next to the file and in the cwd but
+never at the project root, never listed hidden names, and once its menu closed measured
+the name from the keyword start, so `30-p` restarted at `p` and found nothing. None of it
+is a setting. `autoload/coc/source/path.vim` uses coc's vim-source API (`doc/coc-api.txt`),
+whose `get_startcol()` lets every item replace the whole name after the last `/`. A bare
+`scripts/` resolves next to the file, then at the project root (`.git`, `.hg`, `.sl`),
+then in the cwd. Hidden names list once the name starts with `.`, blink's rule, which is
+why `.` is a trigger character. A lone `/` lists nothing (division and `//` comments
+popped the root listing) and `/u` does. It runs in Vim, while you type: past 500 entries
+a directory comes back as plain names, no `/` mark or directories-first order, which keeps
+`/usr/bin` (a shebang) at ~8 ms instead of 40. `50-` switches the built-in off and this on
+through `g:coc_user_config`, except on Windows, which keeps the built-in (`\`, drive
+letters; the replacement has never run there). nvim is no reference here: blink's `path`
+source rejects a letter before the `/` as part of a URL, so it never completes `scripts/`.
+
 **Structural text objects come from clangd's AST, not from a parser we wrote.** There is
 no treesitter in Vim 9.1, but `textDocument/selectionRange` returns the *ancestry* of the
 cursor, and that chain contains the enclosing block, conditional and loop as exact ranges.
@@ -327,6 +346,9 @@ Things worth knowing before "optimising":
   on a 31 ms sweep (~2,100 groups, a few buffers open) as one more `let` per group;
   behind the early exit plus a `matchstrlist()` pass over the ~80 names that match,
   it costs ~1.5 ms.
+- `readdirex()` looks up every entry's owner and group: 97 ms on `/usr/bin` (2,982
+  entries) against 2.3 ms for `readdir()`. Building a dict per entry then costs ~13 µs
+  each, even as a single `map()` lambda.
 
 ---
 
@@ -454,6 +476,22 @@ The Copilot ghost-text hooks in `30-` added more, all hit for real:
   a `write()` with its correction never shows; only a flush between the two does.
 - **`G` is vim-smoothie's**, animated on a timer, so `5Go` in a pty test opens a line
   wherever the animation has got to. Use `:5\ro`.
+
+The path source in `autoload/coc/source/` added more, all hit for real:
+
+- **Its functions test headless; what coc does with them does not.** `vim -n -es -u NONE
+  --cmd 'set rtp^=~/.vim'` can call `coc#source#path#should_complete()`,
+  `get_startcol()` and `complete()` with a hand-built `opt` (`line`, `colnr`, `filepath`).
+  Whether a session survives a `-` or restarts on a `.` needs a pty. coc's menu is a popup
+  there: `popup_list()` and `getbufline(winbufnr(id), 1, '$')` read it.
+- **A probe's own error eats a key as well.** A logging timer that threw raised the
+  hit-enter prompt, the next key only dismissed it, and the run read as "nothing
+  completes" when the source was working.
+- **Never drive nvim in a pty.** One start installed every plugin lazy.nvim was missing and
+  opened its window, where `r`, `u`, `x`, `i`, `c` and `l` act on the plugin under the
+  cursor; LazyVim then installed Mason packages and treesitter parsers, and copilot.lua
+  began downloading its server. Read the plugin's source. If nvim must run, send no key
+  until the probe reports the test file as the focused buffer.
 
 ---
 
